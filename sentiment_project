@@ -1,0 +1,47 @@
+from pyspark.sql import SparkSession
+from pyspark.ml.feature import Tokenizer, StopWordsRemover, HashingTF, IDF
+from pyspark.ml.classification import LogisticRegression
+from pyspark.ml import Pipeline
+from pyspark.ml.evaluation import MulticlassClassificationEvaluator
+import time
+
+# 1. Initialize
+spark = SparkSession.builder.appName("EECE5645_LargeScale") \
+    .config("spark.local.dir", "/scratch/yang.b2/tmp") \
+    .getOrCreate()
+spark.sparkContext.setLogLevel("ERROR")
+
+start_time = time.time()
+
+# 2. Data Loading (Wildcard)
+df = spark.read.json("/scratch/yang.b2/reviews_*.json.gz").select("reviewText", "overall").dropna()
+df = df.filter("overall != 3").withColumn("label", (df["overall"] > 3).cast("double"))
+df.cache()
+
+# 3. Pipeline Setup
+tokenizer = Tokenizer(inputCol="reviewText", outputCol="words")
+remover = StopWordsRemover(inputCol="words", outputCol="filtered")
+hashingTF = HashingTF(inputCol="filtered", outputCol="rawFeatures", numFeatures=20000) # 增加特征维度以应对大数据
+idf = IDF(inputCol="rawFeatures", outputCol="features")
+lr = LogisticRegression(maxIter=10, regParam=0.01)
+
+pipeline = Pipeline(stages=[tokenizer, remover, hashingTF, idf, lr])
+
+# 4. Training
+print("Training on massive dataset... this may take a while.")
+model = pipeline.fit(df)
+
+# 5. Evaluation
+predictions = model.transform(df)
+evaluator = MulticlassClassificationEvaluator(labelCol="label", predictionCol="prediction")
+accuracy = evaluator.evaluate(predictions, {evaluator.metricName: "accuracy"})
+
+end_time = time.time()
+
+print("========================================")
+print(f"Processed Rows: {df.count()}")
+print(f"Accuracy: {accuracy:.4f}")
+print(f"Time: {end_time - start_time:.2f} seconds")
+print("========================================")
+
+spark.stop()
